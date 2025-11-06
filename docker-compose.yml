@@ -1,0 +1,80 @@
+services:
+  # ROS Master düğümü
+  ros_master:
+    image: ros:noetic-ros-core # ROS Noetic'in çekirdek imajı
+    container_name: ros_master_node
+    command: roscore # ROS Master'ı başlatma komutu
+    ports:
+      - "11311:11311" # ROS_MASTER_URI için varsayılan port
+    networks:
+      - app-network
+    healthcheck: # ROS Master için sağlık kontrolü ekleyin
+      test: ["CMD-SHELL", "source /opt/ros/noetic/setup.bash && rosnode list || exit 1"]
+      interval: 5s # Her 5 saniyede bir kontrol et
+      timeout: 3s  # Komutun 3 saniye içinde bitmesi gerekiyor
+      retries: 5   # Başarısız olursa 5 kez tekrar dene
+      start_period: 20s # Servis başlatıldıktan sonra ilk sağlık kontrolüne başlamadan bekleme süresi (Master'ın boot süresini karşılamalı)
+
+    
+# ROS Bridge Server - ROS ve Web (Flask) arasında köprü
+  rosbridge:
+    build: ./rosbridge # <-- BURASI DEĞİŞTİ: Yeni Dockerfile'dan inşa et
+    container_name: rosbridge_server_node
+    depends_on:
+      ros_master:
+        condition: service_healthy
+    environment:
+      - ROS_MASTER_URI=http://ros_master:11311 # Servis adı ile eşleştiğinden emin olun
+      - ROS_HOSTNAME=rosbridge_server_node # Kendi hostname'i
+    ports:
+      - "9090:9090" # rosbridge_server'ın varsayılan WebSocket portu
+    command: roslaunch rosbridge_server rosbridge_websocket.launch # rosbridge'i başlatma komutu
+    networks:
+      - app-network
+
+  # ROS konum simülasyonu düğümü
+  ros_simulation:
+    build: ./ros_simulation # ros_simulation klasöründeki Dockerfile'dan inşa et
+    container_name: ros_simulation_node
+    depends_on:
+      - ros_master # ROS Master'ın başlamasını bekle
+    environment:
+      - ROS_MASTER_URI=http://ros_master:11311 # ROS Master'a bağlan
+      - ROS_HOSTNAME=ros_simulation # Kendi hostname'i (isteğe bağlı ama iyi pratik)
+    networks:
+      - app-network
+    command: bash -c "sleep 15 && source /opt/ros/noetic/setup.bash && source /catkin_ws/devel/setup.bash && roslaunch position_publisher start_publisher.launch"
+    # volumes:
+    #   - ./ros_simulation/src:/catkin_ws/src # Kaynak kod üzerinde canlı değişiklikler için (geliştirme)
+
+  # Flask backend ve WebSocket sunucusu
+  flask_backend:
+    build:
+      context: . 
+      dockerfile: ./flask-app/Dockerfile
+    container_name: flask_app_backend
+    ports:
+      - "5000:5000" # Flask uygulamasının portu
+    environment:
+      - FLASK_APP=app.py
+      - FLASK_ENV=development # Geliştirme ortamı için
+      - ROS_MASTER_HOST=ros_master # Flask'ın ROS Master'ı bulması için servis adı
+      - ROS_MASTER_PORT=11311
+      - ROSBRIDGE_URI=ws://rosbridge:9090
+    # volumes:
+    #   - ./flask-app:/app # Flask kaynak kodu üzerinde canlı değişiklikler için (geliştirme)
+      # React build çıktısının Flask konteynerine kopyalanması Dockerfile içinde yapılıyor.
+      # Eğer sürekli React rebuild yapmak yerine bir volume ile senkronize etmek isterseniz:
+      # - ./react-app/build:/app/static
+    depends_on:
+      rosbridge: # Flask'ın rosbridge'e bağlanması için rosbridge'in sağlıklı olmasını bekle
+        condition: service_started # rosbridge'in başlatılması yeterli, internal olarak bağlantıyı Flask kendi kurar
+      ros_simulation: # Simülasyonun başlamasını bekle (verilerin gelmesi için)
+        condition: service_started
+    networks:
+      - app-network
+
+# Tüm servisler arasında iletişimi sağlayan Docker ağı
+networks:
+  app-network:
+    driver: bridge

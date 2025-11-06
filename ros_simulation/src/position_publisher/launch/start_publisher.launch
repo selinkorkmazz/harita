@@ -1,0 +1,3 @@
+<launch>
+    <node pkg="position_publisher" type="publisher_node.py" name="position_publisher" output="screen"/>
+</launch>
